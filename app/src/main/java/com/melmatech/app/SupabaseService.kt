@@ -126,6 +126,50 @@ object SupabaseService {
             }
         }
     })
+
+    // Récupère les ventes, leurs lignes et leurs paiements pour une entreprise.
+    // Les règles RLS Supabase restent appliquées : aucune clé privilégiée n'est utilisée.
+    fun chargerVentes(
+        accessToken: String,
+        entrepriseId: String,
+        callback: (Boolean, String, JSONArray?) -> Unit
+    ) {
+        val entrepriseEncodee = java.net.URLEncoder.encode(entrepriseId, "UTF-8")
+        val url = "${SupabaseConfig.url}/rest/v1/ventes" +
+            "?select=*,clients(nom),details_vente(*),paiements(*)" +
+            "&entreprise_id=eq.$entrepriseEncodee&order=date_vente.desc"
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("apikey", SupabaseConfig.key)
+            .addHeader("Authorization", "Bearer $accessToken")
+            .addHeader("Accept", "application/json")
+            .get()
+            .build()
+        client.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                Handler(Looper.getMainLooper()).post {
+                    callback(false, "Erreur réseau : ${e.message ?: "connexion impossible"}", null)
+                }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val body = it.body?.string().orEmpty()
+                    Handler(Looper.getMainLooper()).post {
+                        if (it.isSuccessful) {
+                            try {
+                                callback(true, "Ventes et paiements actualisés.", JSONArray(body))
+                            } catch (_: Exception) {
+                                callback(false, "Réponse ventes illisible.", null)
+                            }
+                        } else {
+                            callback(false, "Erreur Supabase (${it.code}) : $body", null)
+                        }
+                    }
+                }
+            }
+        })
+    }
+
 }
     fun chargerProduits(
         accessToken: String,
