@@ -721,17 +721,7 @@ val enregistrerFactureLauncher =
                                 for (i in 0 until liste.length()) {
                                     val p = liste.optJSONObject(i) ?: continue
                                     val uuid = p.optString("id").takeIf { it.isNotBlank() } ?: continue
-                                    produitsDistants.add(
-                                        Produit(
-                                            id = uuid.hashCode().toLong(),
-                                            nom = p.optString("nom"),
-                                            achat = p.optDouble("prix_achat", 0.0),
-                                            vente = p.optDouble("prix_vente", 0.0),
-                                            quantite = p.optInt("quantite_stock", 0),
-                                            supabaseId = uuid,
-                                            codeBarres = p.optString("code_barres", "")
-                                        )
-                                    )
+                                    produitsDistants.add(Produit(uuid.hashCode().toLong(), p.optString("nom"), p.optDouble("prix_achat", 0.0), p.optDouble("prix_vente", 0.0), p.optInt("quantite_stock", 0), uuid, p.optString("code_barres", "")))
                                 }
                                 val produitsLocauxNonSynchronises = produits.filter { it.supabaseId.isNullOrBlank() }
                                 produits.clear()
@@ -739,7 +729,38 @@ val enregistrerFactureLauncher =
                                 produits.addAll(produitsLocauxNonSynchronises)
                                 sauvegarderProduits()
                             }
-                            actualisationProduitsEnCours = false
+                            SupabaseService.chargerVentes(token, entrepriseId) { okVentes, _, listeVentes ->
+                                if (okVentes && listeVentes != null) {
+                                    val ventesDistantes = mutableListOf<Vente>()
+                                    for (i in 0 until listeVentes.length()) {
+                                        val v = listeVentes.optJSONObject(i) ?: continue
+                                        if (v.optString("statut") == "annulee") continue
+                                        val uuid = v.optString("id").takeIf { it.isNotBlank() } ?: continue
+                                        val anciennesLignes = ventes.firstOrNull { it.supabaseId == uuid }?.lignes.orEmpty()
+                                        val details = v.optJSONArray("details_vente") ?: JSONArray()
+                                        val lignes = mutableListOf<LigneVente>()
+                                        for (j in 0 until details.length()) {
+                                            val d = details.optJSONObject(j) ?: continue
+                                            val produitUuid = d.optString("produit_id")
+                                            val produit = produits.firstOrNull { it.supabaseId == produitUuid }
+                                            val ancienne = anciennesLignes.firstOrNull { it.nom == d.optString("nom_produit") }
+                                            lignes.add(LigneVente(produit?.id ?: ancienne?.produitId ?: 0L, d.optString("nom_produit"), d.optInt("quantite", 0), d.optDouble("prix_unitaire", 0.0), ancienne?.prixAchat ?: produit?.achat ?: 0.0))
+                                        }
+                                        val paiements = v.optJSONArray("paiements") ?: JSONArray()
+                                        var paye = 0.0
+                                        for (j in 0 until paiements.length()) paye += paiements.optJSONObject(j)?.optDouble("montant", 0.0) ?: 0.0
+                                        val clientNom = v.optJSONObject("clients")?.optString("nom").orEmpty().ifBlank { "Client" }
+                                        val date = try { java.time.Instant.parse(v.optString("date_vente")).toEpochMilli() } catch (_: Exception) { System.currentTimeMillis() }
+                                        ventesDistantes.add(Vente(uuid.hashCode().toLong(), clientNom, lignes, paye, date, uuid))
+                                    }
+                                    val localesNonSynchronisees = ventes.filter { it.supabaseId.isNullOrBlank() }
+                                    ventes.clear()
+                                    ventes.addAll(ventesDistantes)
+                                    ventes.addAll(localesNonSynchronisees)
+                                    sauvegarderVentes()
+                                }
+                                actualisationProduitsEnCours = false
+                            }
                         }
                     }
                 }
