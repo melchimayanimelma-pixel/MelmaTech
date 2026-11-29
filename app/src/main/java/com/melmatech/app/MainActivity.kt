@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.Image
@@ -206,6 +208,8 @@ fun MelmaTechApp(context: Context) {
     var nomProfilConnecte by remember { mutableStateOf(profilEnCache?.nomComplet.orEmpty()) }
     var photoProfilConnecte by remember { mutableStateOf(profilEnCache?.photoUrl.orEmpty()) }
     var sessionVersion by remember { mutableStateOf(0) }
+    var applicationAuPremierPlan by remember { mutableStateOf(true) }
+    var actualisationProduitsEnCours by remember { mutableStateOf(false) }
 
     var page by remember { mutableStateOf("Accueil") }
     var devise by remember {
@@ -313,6 +317,11 @@ val choisirPhotoProfil = rememberLauncherForActivityResult(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, utilisateurConnecte) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                applicationAuPremierPlan = true
+            } else if (event == Lifecycle.Event.ON_STOP) {
+                applicationAuPremierPlan = false
+            }
             if (event == Lifecycle.Event.ON_START && utilisateurConnecte) {
                 AuthService.actualiserSessionSiNecessaire(context) { succes, resultat ->
                     if (succes) {
@@ -685,6 +694,57 @@ val enregistrerFactureLauncher =
         prefs.edit()
             .putString("depenses", json.toString())
             .apply()
+    }
+
+    // Actualisation distante des produits toutes les 5 secondes lorsque l'application est visible.
+    // Les produits locaux non synchronisés sont conservés en cas de coupure réseau.
+    LaunchedEffect(utilisateurConnecte, sessionVersion, applicationAuPremierPlan) {
+        if (utilisateurConnecte && applicationAuPremierPlan) {
+            while (isActive && utilisateurConnecte && applicationAuPremierPlan) {
+                delay(5_000)
+                if (!isActive || !utilisateurConnecte || !applicationAuPremierPlan || actualisationProduitsEnCours) {
+                    continue
+                }
+                actualisationProduitsEnCours = true
+                val token = AuthService.obtenirAccessToken(context)
+                if (token.isNullOrBlank()) {
+                    actualisationProduitsEnCours = false
+                    continue
+                }
+                AuthService.obtenirEntrepriseId(context) { okEntreprise, _, entrepriseId ->
+                    if (!okEntreprise || entrepriseId.isNullOrBlank()) {
+                        actualisationProduitsEnCours = false
+                    } else {
+                        SupabaseService.chargerProduits(token, entrepriseId) { ok, _, liste ->
+                            if (ok && liste != null) {
+                                val produitsDistants = mutableListOf<Produit>()
+                                for (i in 0 until liste.length()) {
+                                    val p = liste.optJSONObject(i) ?: continue
+                                    val uuid = p.optString("id").takeIf { it.isNotBlank() } ?: continue
+                                    produitsDistants.add(
+                                        Produit(
+                                            id = uuid.hashCode().toLong(),
+                                            nom = p.optString("nom"),
+                                            achat = p.optDouble("prix_achat", 0.0),
+                                            vente = p.optDouble("prix_vente", 0.0),
+                                            quantite = p.optInt("quantite_stock", 0),
+                                            supabaseId = uuid,
+                                            codeBarres = p.optString("code_barres", "")
+                                        )
+                                    )
+                                }
+                                val produitsLocauxNonSynchronises = produits.filter { it.supabaseId.isNullOrBlank() }
+                                produits.clear()
+                                produits.addAll(produitsDistants)
+                                produits.addAll(produitsLocauxNonSynchronises)
+                                sauvegarderProduits()
+                            }
+                            actualisationProduitsEnCours = false
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Chargement du profil de l'utilisateur connecté pour l'en-tête du menu Plus.
