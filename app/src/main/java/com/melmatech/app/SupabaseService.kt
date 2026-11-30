@@ -245,7 +245,7 @@ object SupabaseService {
     ) {
         val url = "${SupabaseConfig.url}/rest/v1/ventes" +
             "?entreprise_id=eq.$entrepriseId" +
-            "&select=*,clients(nom),details_vente(*),paiements(*)" +
+            "&select=*,clients!ventes_client_id_fkey(nom),details_vente!details_vente_vente_id_fkey(*),paiements!paiements_vente_entreprise_fkey(*)" +
             "&order=date_vente.desc"
 
         val request = Request.Builder()
