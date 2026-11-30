@@ -2114,9 +2114,6 @@ val enregistrerFactureLauncher =
                     Text("Produits", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     Text("${produits.size} disponibles", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
                 }
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
