@@ -2954,6 +2954,129 @@ val enregistrerFactureLauncher =
                                 Text(messageVente, color = Color(0xFF16803C))
                             }
                             */
+                            // PAIEMENT SUPPLÉMENTAIRE
+                            if (vente.reste > 0) {
+
+                                if (paiementId == vente.id) {
+
+                                    OutlinedTextField(
+                                        value = paiementSupplementaire,
+                                        onValueChange = {
+                                            paiementSupplementaire = it
+                                        },
+                                        label = {
+                                            Text("Paiement supplémentaire")
+                                        },
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Decimal
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedTextColor = Color(0xFF211A31),
+                                            unfocusedTextColor = Color(0xFF211A31),
+                                            focusedContainerColor = Color.White,
+                                            unfocusedContainerColor = Color.White
+                                        )
+                                    )
+
+                                    Button(
+                                        onClick = {
+
+                                            val montant =
+                                                paiementSupplementaire
+                                                    .replace(",", ".")
+                                                    .toDoubleOrNull()
+
+                                            if (
+                                                montant != null &&
+                                                montant > 0 &&
+                                                montant <= vente.reste
+                                            ) {
+
+                                                val index = ventes.indexOfFirst {
+                                                    it.id == vente.id
+                                                }
+
+                                                if (index >= 0) {
+
+                                                    val venteMiseAJour = vente.copy(
+                                                        paye = vente.paye + montant
+                                                    )
+                                                    ventes[index] = venteMiseAJour
+                                                    sauvegarderVentes()
+
+                                                    val token = AuthService.obtenirAccessToken(context)
+                                                    val utilisateurId = AuthService.obtenirUtilisateurId(context)
+
+                                                    if (
+                                                        !vente.supabaseId.isNullOrBlank() &&
+                                                        !token.isNullOrBlank() &&
+                                                        !utilisateurId.isNullOrBlank()
+                                                    ) {
+                                                        AuthService.obtenirEntrepriseId(context) { okEntreprise, messageEntrepriseSupabase, entrepriseId ->
+                                                            if (okEntreprise && !entrepriseId.isNullOrBlank()) {
+                                                                SupabaseService.ajouterPaiement(
+                                                                    token,
+                                                                    entrepriseId,
+                                                                    vente.supabaseId!!,
+                                                                    utilisateurId,
+                                                                    montant,
+                                                                    "Non précisé"
+                                                                ) { okPaiement, messagePaiement ->
+                                                                    messageVente = if (okPaiement) {
+                                                                        "Paiement enregistré et synchronisé."
+                                                                    } else {
+                                                                        "Paiement conservé localement, mais non synchronisé : $messagePaiement"
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                messageVente = "Paiement conservé localement. $messageEntrepriseSupabase"
+                                                            }
+                                                        }
+                                                    } else {
+                                                        messageVente =
+                                                            "Paiement enregistré localement. Cette vente n'est pas encore synchronisée avec Supabase."
+                                                    }
+                                                }
+
+                                                paiementId = null
+                                                paiementSupplementaire = ""
+
+                                            } else {
+
+                                                messageVente =
+                                                    "Montant invalide."
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Confirmer le paiement")
+                                    }
+
+                                    TextButton(
+                                        onClick = {
+                                            paiementId = null
+                                            paiementSupplementaire = ""
+                                        }
+                                    ) {
+                                        Text("Annuler")
+                                    }
+
+                                } else {
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            paiementId = vente.id
+                                            paiementSupplementaire = ""
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Enregistrer un paiement")
+                                    }
+                                }
+                            }
+
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = {
