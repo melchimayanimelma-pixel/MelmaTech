@@ -700,8 +700,10 @@ val enregistrerFactureLauncher =
     // Les produits locaux non synchronisés sont conservés en cas de coupure réseau.
     LaunchedEffect(utilisateurConnecte, sessionVersion, applicationAuPremierPlan) {
         if (utilisateurConnecte && applicationAuPremierPlan) {
+            var premierChargement = true
             while (isActive && utilisateurConnecte && applicationAuPremierPlan) {
-                delay(5_000)
+                delay(if (premierChargement) 0 else 5_000)
+                premierChargement = false
                 if (!isActive || !utilisateurConnecte || !applicationAuPremierPlan || actualisationProduitsEnCours) {
                     continue
                 }
