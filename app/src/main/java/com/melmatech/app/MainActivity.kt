@@ -2101,7 +2101,7 @@ val enregistrerFactureLauncher =
                         Text("Nom du client")
                     },
                     placeholder = {
-                        Text("Nom du client (facultatif)")
+                        Text("Entrez le nom du client")
                     },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
