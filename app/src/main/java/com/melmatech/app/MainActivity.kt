@@ -2034,113 +2034,8 @@ val enregistrerFactureLauncher =
         contentPadding = PaddingValues(bottom = 20.dp)
     ) {
 
-        // EN-TÊTE
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Color(0xFF6C3CE9),
-                        RoundedCornerShape(20.dp)
-                    )
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    "MelmaTech",
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium
-                )
-
-                Text(
-                    "Gestion des ventes",
-                    color = Color.White,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
-                )
-
-                Text(
-                    "Enregistrez vos ventes et suivez vos paiements.",
-                    color = Color.White.copy(alpha = 0.85f)
-                )
-            }
-        }
-
-        // STATISTIQUES
-        item {
-            Text(
-                "Vue d'ensemble",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-
-                Card(
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp)
-                    ) {
-                        Text(
-                            "Chiffre d'affaires",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-
-                        Text(
-                            argent(chiffreAffairesVentes, devise),
-                            color = Color(0xFF6C3CE9),
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                }
-
-                Card(
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp)
-                    ) {
-                        Text(
-                            "Ventes",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-
-                        Text(
-                            nombreVentes.toString(),
-                            color = Color(0xFF6C3CE9),
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                }
-
-                Card(
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp)
-                    ) {
-                        Text(
-                            "Articles vendus",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-
-                        Text(
-                            articlesVendus.toString(),
-                            color = Color(0xFF6C3CE9),
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                }
-            }
-        }
-
+        // Écran de caisse : on retire le grand bandeau et les statistiques
+        // pour garder la saisie de vente immédiatement accessible.
         // NAVIGATION ENTRE LES DEUX ONGLETS
         item {
             Row(
@@ -2194,11 +2089,10 @@ val enregistrerFactureLauncher =
 
             item {
                 Text(
-                    "Informations du client",
+                    "Nouvelle vente",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
-
                 OutlinedTextField(
                     value = client,
                     onValueChange = {
@@ -2338,23 +2232,21 @@ val enregistrerFactureLauncher =
                                 "Stock disponible : ${produit.quantite}"
                             )
 
-                            OutlinedTextField(
-                                value = quantiteSaisie,
-                                onValueChange = {
-                                    quantiteSaisie = it
-                                },
-                                label = {
-                                    Text("Quantité")
-                                },
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Number
-                                ),
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
-                            )
-
-                            Button(
-                                onClick = {
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = quantiteSaisie,
+                                    onValueChange = { quantiteSaisie = it },
+                                    label = { Text("Qté") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(0.32f),
+                                    singleLine = true
+                                )
+                                Button(
+                                    onClick = {
 
                                     val quantite =
                                         quantiteSaisie.toIntOrNull()
@@ -2411,16 +2303,12 @@ val enregistrerFactureLauncher =
                                             "Quantité invalide ou stock insuffisant."
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    Icons.Filled.Add,
-                                    contentDescription = null
-                                )
-
-                                Spacer(Modifier.width(6.dp))
-
-                                Text("Ajouter au panier")
+                                    modifier = Modifier.weight(0.68f)
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Ajouter")
+                                }
                             }
                         }
                     }
@@ -2475,21 +2363,9 @@ val enregistrerFactureLauncher =
                             verticalAlignment = Alignment.CenterVertically
                         ) {
 
-                            Column(
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    ligne.nom,
-                                    fontWeight = FontWeight.Bold
-                                )
-
-                                Text("Quantité : ${ligne.quantite}")
-
-                                Text(
-                                    argent(ligne.total, devise),
-                                    color = Color(0xFF6C3CE9),
-                                    fontWeight = FontWeight.Bold
-                                )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(ligne.nom, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text("Qté ${ligne.quantite}  •  ${argent(ligne.total, devise)}", color = Color(0xFF6C3CE9), style = MaterialTheme.typography.bodyMedium)
                             }
 
                             IconButton(
