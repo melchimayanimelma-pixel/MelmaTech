@@ -238,6 +238,54 @@ object SupabaseService {
         })
     }
 
+    fun chargerVentes(
+        accessToken: String,
+        entrepriseId: String,
+        callback: (Boolean, String, JSONArray?) -> Unit
+    ) {
+        val url = "${SupabaseConfig.url}/rest/v1/ventes" +
+            "?entreprise_id=eq.$entrepriseId" +
+            "&select=*,clients(nom),details_vente(*),paiements(*)" +
+            "&order=date_vente.desc"
+
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("apikey", SupabaseConfig.key)
+            .addHeader("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+
+        client.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                Handler(Looper.getMainLooper()).post {
+                    callback(false, "Erreur réseau : ${e.message ?: "connexion impossible"}", null)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val body = it.body?.string().orEmpty()
+                    if (!it.isSuccessful) {
+                        Handler(Looper.getMainLooper()).post {
+                            callback(false, "Erreur Supabase (${it.code}) : $body", null)
+                        }
+                        return
+                    }
+                    try {
+                        val ventes = JSONArray(body)
+                        Handler(Looper.getMainLooper()).post {
+                            callback(true, "Ventes et paiements chargés.", ventes)
+                        }
+                    } catch (_: Exception) {
+                        Handler(Looper.getMainLooper()).post {
+                            callback(false, "Impossible de lire les ventes.", null)
+                        }
+                    }
+                }
+            }
+        })
+    }
+
     private fun envoyerInsertion(
         table: String,
         accessToken: String,
