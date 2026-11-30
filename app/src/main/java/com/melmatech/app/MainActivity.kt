@@ -899,6 +899,7 @@ val enregistrerFactureLauncher =
     mutableStateOf<Vente?>(null)
     }
     var paiement by remember { mutableStateOf("") }
+    var venteEnCours by remember { mutableStateOf(false) }
     var paiementId by remember { mutableStateOf<Long?>(null) }
     var venteSelectionneeId by remember { mutableStateOf<Long?>(null) }
     var paiementSupplementaire by remember { mutableStateOf("") }
@@ -2490,8 +2491,11 @@ val enregistrerFactureLauncher =
 
                                         messageVente = "Stock insuffisant."
 
+                                    } else if (venteEnCours) {
+                                        messageVente = "Enregistrement déjà en cours. Patientez."
                                     } else {
-
+                                        venteEnCours = true
+                                        try {
                                         val id = System.currentTimeMillis()
 
                                         val nouvelleVente = Vente(
@@ -2540,14 +2544,19 @@ val enregistrerFactureLauncher =
                                         produitChoisi = null
                                         quantiteSaisie = "1"
                                         paiement = ""
+                                        } catch (e: Exception) {
+                                            messageVente = "La vente n'a pas pu être finalisée : ${e.message ?: "erreur inattendue"}. Vérifiez l'historique avant de réessayer."
+                                        } finally {
+                                            venteEnCours = false
+                                        }
 
                                     }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
-                            enabled = panier.isNotEmpty()
+                            enabled = panier.isNotEmpty() && !venteEnCours
                         ) {
-                            Text("Confirmer la vente")
+                            Text(if (venteEnCours) "Enregistrement…" else "Confirmer la vente")
                         }
 
                         if (messageVente.isNotBlank()) {
