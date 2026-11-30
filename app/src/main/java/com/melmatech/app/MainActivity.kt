@@ -900,6 +900,7 @@ val enregistrerFactureLauncher =
     }
     var paiement by remember { mutableStateOf("") }
     var paiementId by remember { mutableStateOf<Long?>(null) }
+    var venteSelectionneeId by remember { mutableStateOf<Long?>(null) }
     var paiementSupplementaire by remember { mutableStateOf("") }
 
     // Champs de dépenses.
@@ -2686,6 +2687,7 @@ val enregistrerFactureLauncher =
                 ) { vente ->
 
                     Card(
+                        onClick = { venteSelectionneeId = if (venteSelectionneeId == vente.id) null else vente.id },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(containerColor = Color.White),
@@ -2712,7 +2714,9 @@ val enregistrerFactureLauncher =
                                     Text(if (vente.reste > 0) "À régler" else "Payée", color = if (vente.reste > 0) Color(0xFFD97706) else Color(0xFF16803C), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                                 }
                             }
+                            if (venteSelectionneeId == vente.id) {
                             HorizontalDivider(color = Color(0xFFECE9F0))
+                            Text("DÉTAILS DE LA VENTE", style = MaterialTheme.typography.labelLarge, color = Color(0xFF6C3CE9), fontWeight = FontWeight.Bold)
                             vente.lignes.forEach { ligne ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text("${ligne.nom} × ${ligne.quantite}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -3099,6 +3103,9 @@ val enregistrerFactureLauncher =
                                     onClick = { paiementId = vente.id; paiementSupplementaire = "" },
                                     modifier = Modifier.fillMaxWidth()
                                 ) { Text("Enregistrer un paiement") }
+                            }
+                            } else {
+                                Text("Voir les détails de la vente  ›", color = Color(0xFF6C3CE9), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
