@@ -2043,11 +2043,8 @@ val enregistrerFactureLauncher =
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Color(0xFFF0EBFA),
-                        RoundedCornerShape(12.dp)
-                    )
-                    .padding(4.dp),
+                    .background(Color.White, RoundedCornerShape(16.dp))
+                    .padding(5.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
 
@@ -2104,16 +2101,19 @@ val enregistrerFactureLauncher =
                         Text("Nom du client")
                     },
                     placeholder = {
-                        Text("Entrez le nom du client")
+                        Text("Nom du client (facultatif)")
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp)
                 )
             }
 
             item {
-                Text(
-                    "Ajouter des produits",
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Produits", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("${produits.size} disponibles", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+                }
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -2129,13 +2129,13 @@ val enregistrerFactureLauncher =
                             recherche = it
                             produitChoisi = null
                         },
-                        label = { Text("Nom ou code-barres") },
-                        placeholder = { Text("Nom ou référence...") },
+                        placeholder = { Text("Rechercher un produit ou scanner son code") },
                         leadingIcon = {
                             Icon(Icons.Filled.Search, contentDescription = "Rechercher")
                         },
                         modifier = Modifier.weight(1f),
-                        singleLine = true
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp)
                     )
                     IconButton(onClick = {
                         cibleScanner = "vente"
@@ -2320,7 +2320,7 @@ val enregistrerFactureLauncher =
             // PANIER
             item {
                 Text(
-                    "Mon panier (${panier.size} lignes)",
+                    "Panier • ${panier.sumOf { it.quantite }} article(s)",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -2392,9 +2392,8 @@ val enregistrerFactureLauncher =
             item {
 
                 Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = Color(0xFFF1EBFC)
-                    )
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF211A31))
                 ) {
                     Column(
                         modifier = Modifier
@@ -2405,14 +2404,21 @@ val enregistrerFactureLauncher =
 
                         Text(
                             "Récapitulatif",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
                         )
 
                         Text(
-                            "Total à payer : ${argent(totalPanier, devise)}",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = Color(0xFF6C3CE9),
+                            "TOTAL À ENCAISSER",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFFCBB8FF),
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            argent(totalPanier, devise),
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
 
@@ -2531,7 +2537,7 @@ val enregistrerFactureLauncher =
                             modifier = Modifier.fillMaxWidth(),
                             enabled = panier.isNotEmpty()
                         ) {
-                            Text("Valider la vente")
+                            Text("Confirmer la vente")
                         }
 
                         if (messageVente.isNotBlank()) {
