@@ -2390,7 +2390,7 @@ val enregistrerFactureLauncher =
 
                 Card(
                     shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF211A31))
+                    colors = CardDefaults.cardColors(containerColor = Color.White)
                 ) {
                     Column(
                         modifier = Modifier
@@ -2403,19 +2403,19 @@ val enregistrerFactureLauncher =
                             "Récapitulatif",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = Color(0xFF211A31)
                         )
 
                         Text(
                             "TOTAL À ENCAISSER",
                             style = MaterialTheme.typography.labelLarge,
-                            color = Color(0xFFCBB8FF),
+                            color = Color(0xFF6C3CE9),
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             argent(totalPanier, devise),
                             style = MaterialTheme.typography.headlineLarge,
-                            color = Color.White,
+                            color = Color(0xFF211A31),
                             fontWeight = FontWeight.Bold
                         )
 
@@ -2434,13 +2434,25 @@ val enregistrerFactureLauncher =
                                 keyboardType = KeyboardType.Decimal
                             ),
                             modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color(0xFF211A31),
+                                unfocusedTextColor = Color(0xFF211A31),
+                                focusedContainerColor = Color.White,
+                                unfocusedContainerColor = Color.White,
+                                focusedBorderColor = Color(0xFF6C3CE9),
+                                unfocusedBorderColor = Color(0xFFB8B2C2),
+                                focusedLabelColor = Color(0xFF6C3CE9),
+                                unfocusedLabelColor = Color(0xFF77717F),
+                                cursorColor = Color(0xFF6C3CE9)
+                            )
                         )
 
                         Text(
                             "Le montant restant sera automatiquement enregistré comme dette du client.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.Gray
+                            color = Color(0xFF6B6572)
                         )
 
                         Button(
@@ -2674,15 +2686,51 @@ val enregistrerFactureLauncher =
                 ) { vente ->
 
                     Card(
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
-
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "FACTURE #${vente.id}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF6C3CE9)
+                                    )
+                                    Text(" ${vente.client} • ${formaterDate(vente.date)}", style = MaterialTheme.typography.bodySmall, color = Color(0xFF77717F))
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(argent(vente.total, devise), fontWeight = FontWeight.Bold, color = Color(0xFF211A31))
+                                    Text(if (vente.reste > 0) "À régler" else "Payée", color = if (vente.reste > 0) Color(0xFFD97706) else Color(0xFF16803C), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            HorizontalDivider(color = Color(0xFFECE9F0))
+                            vente.lignes.forEach { ligne ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${ligne.nom} × ${ligne.quantite}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                    Text(argent(ligne.total, devise), color = Color(0xFF6B6572), style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                            HorizontalDivider(color = Color(0xFFECE9F0))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Payé", color = Color(0xFF77717F), style = MaterialTheme.typography.labelMedium)
+                                    Text(argent(vente.paye, devise), color = Color(0xFF16803C), fontWeight = FontWeight.SemiBold)
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Reste", color = Color(0xFF77717F), style = MaterialTheme.typography.labelMedium)
+                                    Text(argent(vente.reste, devise), color = if (vente.reste > 0) Color(0xFFD97706) else Color(0xFF16803C), fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            /*
                             Text(
                                 "Facture n° ${vente.id}",
                                 style = MaterialTheme.typography.titleMedium,
@@ -2903,10 +2951,31 @@ val enregistrerFactureLauncher =
                             }
 
                             if (messageVente.isNotBlank()) {
-                                Text(
-                                    messageVente,
-                                    color = Color(0xFF16803C)
-                                )
+                                Text(messageVente, color = Color(0xFF16803C))
+                            }
+                            */
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val fichier = genererFacturePdf(context, vente, devise, nomEntreprise, adresseEntreprise, telephoneEntreprise, emailEntreprise, rccmEntreprise, idNatEntreprise, impotEntreprise, logoEntreprise)
+                                        fichierFactureEnAttente = fichier
+                                        enregistrerFactureLauncher.launch("Facture-${vente.id}.pdf")
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("PDF", maxLines = 1) }
+                                OutlinedButton(
+                                    onClick = {
+                                        val fichier = genererFacturePdf(context, vente, devise, nomEntreprise, adresseEntreprise, telephoneEntreprise, emailEntreprise, rccmEntreprise, idNatEntreprise, impotEntreprise, logoEntreprise)
+                                        imprimerFacture(context, fichier)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Imprimer", maxLines = 1) }
+                            }
+                            if (vente.reste > 0 && paiementId != vente.id) {
+                                OutlinedButton(
+                                    onClick = { paiementId = vente.id; paiementSupplementaire = "" },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Enregistrer un paiement") }
                             }
                         }
                     }
