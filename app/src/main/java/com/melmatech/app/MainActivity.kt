@@ -890,16 +890,52 @@ val enregistrerFactureLauncher =
     var cibleScanner by remember { mutableStateOf("produit") }
 
     // Champs de vente.
-    var client by remember { mutableStateOf("") }
+    var client by remember { mutableStateOf(prefs.getString("brouillon_vente_client", "") ?: "") }
     var recherche by remember { mutableStateOf("") }
     var produitChoisi by remember { mutableStateOf<Produit?>(null) }
     var quantiteSaisie by remember { mutableStateOf("1") }
-    var panier by remember { mutableStateOf(listOf<LigneVente>()) }
+    var panier by remember {
+        mutableStateOf(
+            runCatching {
+                val json = JSONArray(prefs.getString("brouillon_vente_panier", "[]"))
+                List(json.length()) { index ->
+                    val ligne = json.getJSONObject(index)
+                    LigneVente(
+                        ligne.getLong("produitId"),
+                        ligne.getString("nom"),
+                        ligne.getInt("quantite"),
+                        ligne.getDouble("prixUnitaire"),
+                        ligne.getDouble("prixAchat")
+                    )
+                }
+            }.getOrDefault(emptyList())
+        )
+    }
     var derniereVenteValidee by remember {
     mutableStateOf<Vente?>(null)
     }
-    var paiement by remember { mutableStateOf("") }
+    var paiement by remember { mutableStateOf(prefs.getString("brouillon_vente_paiement", "") ?: "") }
     var venteEnCours by remember { mutableStateOf(false) }
+
+    // Conserve automatiquement le panier en cours : une fermeture inattendue
+    // ou un redémarrage ne doit pas obliger le vendeur à tout recommencer.
+    LaunchedEffect(panier, client, paiement) {
+        val brouillon = JSONArray()
+        panier.forEach { ligne ->
+            brouillon.put(JSONObject().apply {
+                put("produitId", ligne.produitId)
+                put("nom", ligne.nom)
+                put("quantite", ligne.quantite)
+                put("prixUnitaire", ligne.prixUnitaire)
+                put("prixAchat", ligne.prixAchat)
+            })
+        }
+        prefs.edit()
+            .putString("brouillon_vente_panier", brouillon.toString())
+            .putString("brouillon_vente_client", client)
+            .putString("brouillon_vente_paiement", paiement)
+            .apply()
+    }
     var paiementId by remember { mutableStateOf<Long?>(null) }
     var venteSelectionneeId by remember { mutableStateOf<Long?>(null) }
     var paiementSupplementaire by remember { mutableStateOf("") }
@@ -2544,6 +2580,11 @@ val enregistrerFactureLauncher =
                                         produitChoisi = null
                                         quantiteSaisie = "1"
                                         paiement = ""
+                                        prefs.edit()
+                                            .remove("brouillon_vente_panier")
+                                            .remove("brouillon_vente_client")
+                                            .remove("brouillon_vente_paiement")
+                                            .apply()
                                         } catch (e: Exception) {
                                             messageVente = "La vente n'a pas pu être finalisée : ${e.message ?: "erreur inattendue"}. Vérifiez l'historique avant de réessayer."
                                         } finally {
