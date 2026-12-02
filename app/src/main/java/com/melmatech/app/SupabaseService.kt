@@ -126,7 +126,95 @@ object SupabaseService {
             }
         }
     })
+
+    // Récupère les ventes, leurs lignes et leurs paiements pour une entreprise.
+    // Les règles RLS Supabase restent appliquées : aucune clé privilégiée n'est utilisée.
+    fun chargerVentes(
+        accessToken: String,
+        entrepriseId: String,
+        callback: (Boolean, String, JSONArray?) -> Unit
+    ) {
+        val entrepriseEncodee = java.net.URLEncoder.encode(entrepriseId, "UTF-8")
+        val url = "${SupabaseConfig.url}/rest/v1/ventes" +
+            "?select=*,clients(nom),details_vente(*),paiements(*)" +
+            "&entreprise_id=eq.$entrepriseEncodee&order=date_vente.desc"
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("apikey", SupabaseConfig.key)
+            .addHeader("Authorization", "Bearer $accessToken")
+            .addHeader("Accept", "application/json")
+            .get()
+            .build()
+        client.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                Handler(Looper.getMainLooper()).post {
+                    callback(false, "Erreur réseau : ${e.message ?: "connexion impossible"}", null)
+                }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val body = it.body?.string().orEmpty()
+                    Handler(Looper.getMainLooper()).post {
+                        if (it.isSuccessful) {
+                            try {
+                                callback(true, "Ventes et paiements actualisés.", JSONArray(body))
+                            } catch (_: Exception) {
+                                callback(false, "Réponse ventes illisible.", null)
+                            }
+                        } else {
+                            callback(false, "Erreur Supabase (${it.code}) : $body", null)
+                        }
+                    }
+                }
+            }
+        })
+    }
+
 }
+    fun mettreAJourStockProduit(
+        accessToken: String,
+        produitUuid: String,
+        ancienStock: Int,
+        nouveauStock: Int,
+        callback: (Boolean, String) -> Unit
+    ) {
+        val idEncode = java.net.URLEncoder.encode(produitUuid, "UTF-8")
+        val url = "${SupabaseConfig.url}/rest/v1/produits?id=eq.$idEncode&quantite_stock=eq.$ancienStock"
+        val data = JSONObject().put("quantite_stock", nouveauStock)
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("apikey", SupabaseConfig.key)
+            .addHeader("Authorization", "Bearer $accessToken")
+            .addHeader("Content-Type", "application/json")
+            .addHeader("Prefer", "return=representation")
+            .patch(data.toString().toRequestBody(jsonType))
+            .build()
+        client.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                Handler(Looper.getMainLooper()).post {
+                    callback(false, "Erreur réseau stock : ${e.message ?: "connexion impossible"}")
+                }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val body = it.body?.string().orEmpty()
+                    Handler(Looper.getMainLooper()).post {
+                        if (!it.isSuccessful) {
+                            callback(false, "Erreur Supabase stock (${it.code}) : $body")
+                        } else {
+                            val lignes = runCatching { JSONArray(body) }.getOrNull()
+                            if (lignes == null || lignes.length() == 0) {
+                                callback(false, "Le stock a changé sur le serveur. Actualisez les produits avant de réessayer.")
+                            } else {
+                                callback(true, "Stock mis à jour.")
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    }
+
     fun chargerProduits(
         accessToken: String,
         entrepriseId: String,
@@ -187,6 +275,54 @@ object SupabaseService {
                                 "Impossible de lire les produits.",
                                 null
                             )
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    fun chargerVentes(
+        accessToken: String,
+        entrepriseId: String,
+        callback: (Boolean, String, JSONArray?) -> Unit
+    ) {
+        val url = "${SupabaseConfig.url}/rest/v1/ventes" +
+            "?entreprise_id=eq.$entrepriseId" +
+            "&select=*,clients!ventes_client_id_fkey(nom),details_vente!details_vente_vente_id_fkey(*),paiements!paiements_vente_entreprise_fkey(*)" +
+            "&order=date_vente.desc"
+
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("apikey", SupabaseConfig.key)
+            .addHeader("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+
+        client.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                Handler(Looper.getMainLooper()).post {
+                    callback(false, "Erreur réseau : ${e.message ?: "connexion impossible"}", null)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val body = it.body?.string().orEmpty()
+                    if (!it.isSuccessful) {
+                        Handler(Looper.getMainLooper()).post {
+                            callback(false, "Erreur Supabase (${it.code}) : $body", null)
+                        }
+                        return
+                    }
+                    try {
+                        val ventes = JSONArray(body)
+                        Handler(Looper.getMainLooper()).post {
+                            callback(true, "Ventes et paiements chargés.", ventes)
+                        }
+                    } catch (_: Exception) {
+                        Handler(Looper.getMainLooper()).post {
+                            callback(false, "Impossible de lire les ventes.", null)
                         }
                     }
                 }

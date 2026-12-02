@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.Image
@@ -195,6 +197,24 @@ fun MelmaTechApp(context: Context) {
         context.getSharedPreferences("melmatech", Context.MODE_PRIVATE)
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { autorise ->
+        prefs.edit().putBoolean("notifications_autorisees", autorise).apply()
+    }
+    LaunchedEffect(Unit) {
+        MelmaNotifications.initialiser(context)
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.POST_NOTIFICATIONS
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("permission_notifications_demandee", false)
+        ) {
+            prefs.edit().putBoolean("permission_notifications_demandee", true).apply()
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     var utilisateurConnecte by remember {
         mutableStateOf(AuthService.estConnecte(context))
     }
@@ -206,6 +226,8 @@ fun MelmaTechApp(context: Context) {
     var nomProfilConnecte by remember { mutableStateOf(profilEnCache?.nomComplet.orEmpty()) }
     var photoProfilConnecte by remember { mutableStateOf(profilEnCache?.photoUrl.orEmpty()) }
     var sessionVersion by remember { mutableStateOf(0) }
+    var applicationAuPremierPlan by remember { mutableStateOf(true) }
+    var actualisationProduitsEnCours by remember { mutableStateOf(false) }
 
     var page by remember { mutableStateOf("Accueil") }
     var devise by remember {
@@ -313,6 +335,11 @@ val choisirPhotoProfil = rememberLauncherForActivityResult(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, utilisateurConnecte) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                applicationAuPremierPlan = true
+            } else if (event == Lifecycle.Event.ON_STOP) {
+                applicationAuPremierPlan = false
+            }
             if (event == Lifecycle.Event.ON_START && utilisateurConnecte) {
                 AuthService.actualiserSessionSiNecessaire(context) { succes, resultat ->
                     if (succes) {
@@ -630,8 +657,15 @@ val enregistrerFactureLauncher =
                             return@ajouterDetailsVente
                         }
 
-                        fun terminerSynchronisation() {
-                            val indexVente = ventes.indexOfFirst { it.id == venteLocale.id }
+                        // Synchronise aussi le stock distant, une seule fois par variation attendue.
+                        // Le filtre sur l'ancien stock évite de soustraire deux fois si la requête est rejouée.
+                        val lignesRegroupees = venteLocale.lignes
+                            .groupBy { it.produitId }
+                            .map { (produitId, lignes) -> produitId to lignes.sumOf { it.quantite } }
+
+                        fun enregistrerPaiementApresStock() {
+                            fun terminerSynchronisation() {
+                                val indexVente = ventes.indexOfFirst { it.id == venteLocale.id }
                             if (indexVente >= 0) {
                                 ventes[indexVente] = ventes[indexVente].copy(supabaseId = venteUuid)
                                 sauvegarderVentes()
@@ -662,6 +696,37 @@ val enregistrerFactureLauncher =
                         } else {
                             terminerSynchronisation()
                         }
+                        }
+
+                        fun synchroniserStockSuivant(index: Int) {
+                            if (index >= lignesRegroupees.size) {
+                                enregistrerPaiementApresStock()
+                                return
+                            }
+                            val (produitId, quantiteVendue) = lignesRegroupees[index]
+                            val produitLocal = produits.firstOrNull { it.id == produitId }
+                            val produitUuid = produitLocal?.supabaseId
+                            if (produitLocal == null || produitUuid.isNullOrBlank()) {
+                                messageVente = "Vente enregistrée, mais stock non synchronisé : identifiant Supabase du produit introuvable."
+                                return
+                            }
+                            val nouveauStock = produitLocal.quantite
+                            val ancienStockAttendu = nouveauStock + quantiteVendue
+                            SupabaseService.mettreAJourStockProduit(
+                                token,
+                                produitUuid,
+                                ancienStockAttendu,
+                                nouveauStock
+                            ) { okStock, messageStock ->
+                                if (okStock) {
+                                    synchroniserStockSuivant(index + 1)
+                                } else {
+                                    messageVente = "Vente et articles synchronisés, mais stock non mis à jour : $messageStock"
+                                }
+                            }
+                        }
+
+                        synchroniserStockSuivant(0)
                     }
                 }
             }
@@ -685,6 +750,80 @@ val enregistrerFactureLauncher =
         prefs.edit()
             .putString("depenses", json.toString())
             .apply()
+    }
+
+    // Actualisation distante des produits toutes les 5 secondes lorsque l'application est visible.
+    // Les produits locaux non synchronisés sont conservés en cas de coupure réseau.
+    LaunchedEffect(utilisateurConnecte, sessionVersion, applicationAuPremierPlan) {
+        if (utilisateurConnecte && applicationAuPremierPlan) {
+            var premierChargement = true
+            while (isActive && utilisateurConnecte && applicationAuPremierPlan) {
+                delay(if (premierChargement) 0 else 5_000)
+                premierChargement = false
+                if (!isActive || !utilisateurConnecte || !applicationAuPremierPlan || actualisationProduitsEnCours) {
+                    continue
+                }
+                actualisationProduitsEnCours = true
+                val token = AuthService.obtenirAccessToken(context)
+                if (token.isNullOrBlank()) {
+                    actualisationProduitsEnCours = false
+                    continue
+                }
+                AuthService.obtenirEntrepriseId(context) { okEntreprise, _, entrepriseId ->
+                    if (!okEntreprise || entrepriseId.isNullOrBlank()) {
+                        actualisationProduitsEnCours = false
+                    } else {
+                        SupabaseService.chargerProduits(token, entrepriseId) { ok, _, liste ->
+                            if (ok && liste != null) {
+                                val produitsDistants = mutableListOf<Produit>()
+                                for (i in 0 until liste.length()) {
+                                    val p = liste.optJSONObject(i) ?: continue
+                                    val uuid = p.optString("id").takeIf { it.isNotBlank() } ?: continue
+                                    produitsDistants.add(Produit(uuid.hashCode().toLong(), p.optString("nom"), p.optDouble("prix_achat", 0.0), p.optDouble("prix_vente", 0.0), p.optInt("quantite_stock", 0), uuid, p.optString("code_barres", "")))
+                                }
+                                val produitsLocauxNonSynchronises = produits.filter { it.supabaseId.isNullOrBlank() }
+                                produits.clear()
+                                produits.addAll(produitsDistants)
+                                produits.addAll(produitsLocauxNonSynchronises)
+                                sauvegarderProduits()
+                            }
+                            SupabaseService.chargerVentes(token, entrepriseId) { okVentes, _, listeVentes ->
+                                if (okVentes && listeVentes != null) {
+                                    val ventesDistantes = mutableListOf<Vente>()
+                                    for (i in 0 until listeVentes.length()) {
+                                        val v = listeVentes.optJSONObject(i) ?: continue
+                                        if (v.optString("statut") == "annulee") continue
+                                        val uuid = v.optString("id").takeIf { it.isNotBlank() } ?: continue
+                                        val anciennesLignes = ventes.firstOrNull { it.supabaseId == uuid }?.lignes.orEmpty()
+                                        val details = v.optJSONArray("details_vente") ?: JSONArray()
+                                        val lignes = mutableListOf<LigneVente>()
+                                        for (j in 0 until details.length()) {
+                                            val d = details.optJSONObject(j) ?: continue
+                                            val produitUuid = d.optString("produit_id")
+                                            val produit = produits.firstOrNull { it.supabaseId == produitUuid }
+                                            val ancienne = anciennesLignes.firstOrNull { it.nom == d.optString("nom_produit") }
+                                            lignes.add(LigneVente(produit?.id ?: ancienne?.produitId ?: 0L, d.optString("nom_produit"), d.optInt("quantite", 0), d.optDouble("prix_unitaire", 0.0), ancienne?.prixAchat ?: produit?.achat ?: 0.0))
+                                        }
+                                        val paiements = v.optJSONArray("paiements") ?: JSONArray()
+                                        var paye = 0.0
+                                        for (j in 0 until paiements.length()) paye += paiements.optJSONObject(j)?.optDouble("montant", 0.0) ?: 0.0
+                                        val clientNom = v.optJSONObject("clients")?.optString("nom").orEmpty().ifBlank { "Client" }
+                                        val date = try { java.time.Instant.parse(v.optString("date_vente")).toEpochMilli() } catch (_: Exception) { System.currentTimeMillis() }
+                                        ventesDistantes.add(Vente(uuid.hashCode().toLong(), clientNom, lignes, paye, date, uuid))
+                                    }
+                                    val localesNonSynchronisees = ventes.filter { it.supabaseId.isNullOrBlank() }
+                                    ventes.clear()
+                                    ventes.addAll(ventesDistantes)
+                                    ventes.addAll(localesNonSynchronisees)
+                                    sauvegarderVentes()
+                                }
+                                actualisationProduitsEnCours = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Chargement du profil de l'utilisateur connecté pour l'en-tête du menu Plus.
@@ -807,16 +946,54 @@ val enregistrerFactureLauncher =
     var cibleScanner by remember { mutableStateOf("produit") }
 
     // Champs de vente.
-    var client by remember { mutableStateOf("") }
+    var client by remember { mutableStateOf(prefs.getString("brouillon_vente_client", "") ?: "") }
     var recherche by remember { mutableStateOf("") }
     var produitChoisi by remember { mutableStateOf<Produit?>(null) }
     var quantiteSaisie by remember { mutableStateOf("1") }
-    var panier by remember { mutableStateOf(listOf<LigneVente>()) }
+    var panier by remember {
+        mutableStateOf(
+            runCatching {
+                val json = JSONArray(prefs.getString("brouillon_vente_panier", "[]"))
+                List(json.length()) { index ->
+                    val ligne = json.getJSONObject(index)
+                    LigneVente(
+                        ligne.getLong("produitId"),
+                        ligne.getString("nom"),
+                        ligne.getInt("quantite"),
+                        ligne.getDouble("prixUnitaire"),
+                        ligne.getDouble("prixAchat")
+                    )
+                }
+            }.getOrDefault(emptyList())
+        )
+    }
     var derniereVenteValidee by remember {
     mutableStateOf<Vente?>(null)
     }
-    var paiement by remember { mutableStateOf("") }
+    var paiement by remember { mutableStateOf(prefs.getString("brouillon_vente_paiement", "") ?: "") }
+    var venteEnCours by remember { mutableStateOf(false) }
+
+    // Conserve automatiquement le panier en cours : une fermeture inattendue
+    // ou un redémarrage ne doit pas obliger le vendeur à tout recommencer.
+    LaunchedEffect(panier, client, paiement) {
+        val brouillon = JSONArray()
+        panier.forEach { ligne ->
+            brouillon.put(JSONObject().apply {
+                put("produitId", ligne.produitId)
+                put("nom", ligne.nom)
+                put("quantite", ligne.quantite)
+                put("prixUnitaire", ligne.prixUnitaire)
+                put("prixAchat", ligne.prixAchat)
+            })
+        }
+        prefs.edit()
+            .putString("brouillon_vente_panier", brouillon.toString())
+            .putString("brouillon_vente_client", client)
+            .putString("brouillon_vente_paiement", paiement)
+            .apply()
+    }
     var paiementId by remember { mutableStateOf<Long?>(null) }
+    var venteSelectionneeId by remember { mutableStateOf<Long?>(null) }
     var paiementSupplementaire by remember { mutableStateOf("") }
 
     // Champs de dépenses.
@@ -870,14 +1047,7 @@ val enregistrerFactureLauncher =
     }
     }
 
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = androidx.compose.ui.graphics.Color(0xFF1565C0),
-            secondary = androidx.compose.ui.graphics.Color(0xFF1976D2),
-            background = androidx.compose.ui.graphics.Color(0xFFF5F7FA),
-            surface = androidx.compose.ui.graphics.Color.White
-        )
-    ) {
+    MelmaTechTheme {
 
         if (!utilisateurConnecte) {
 
@@ -931,24 +1101,24 @@ val enregistrerFactureLauncher =
         } else {
 
             Scaffold(
+    containerColor = MaterialTheme.colorScheme.background,
     topBar = {
         TopAppBar(
-    title = {
-    Text(
-        text = "MelmaTech",
-        color = Color(0xFF6C3CE9),
-        fontWeight = FontWeight.Bold
-    )
-},
-    colors = TopAppBarDefaults.topAppBarColors(
-        containerColor = Color.White
-    )
-)
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text("MelmaTech", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleLarge)
+                    Text("GESTION D’ENTREPRISE", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+            windowInsets = TopAppBarDefaults.windowInsets
+        )
     },
                 bottomBar = {
                     NavigationBar(
-    containerColor = Color.White,
-    contentColor = Color(0xFF6C3CE9)
+    containerColor = MaterialTheme.colorScheme.surface,
+    contentColor = MaterialTheme.colorScheme.primary,
+    tonalElevation = 8.dp
 ) {
                         val onglets = if (estAdministrateur) {
                             listOf(
@@ -1008,7 +1178,8 @@ val enregistrerFactureLauncher =
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
-                        .padding(12.dp)
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
 
                     // Empêche l'accès aux pages réservées.
@@ -1025,6 +1196,63 @@ val enregistrerFactureLauncher =
                     }
 
                     when (page) {
+
+                        "Notifications" -> {
+                            val alertes = buildList {
+                                produits.filter { it.quantite <= 0 }.forEach {
+                                    add(Triple("Rupture de stock", it.nom, "Aucun article disponible • Stock : 0"))
+                                }
+                                produits.filter { it.quantite in 1..3 }.forEach {
+                                    add(Triple("Stock faible", it.nom, "Il reste ${it.quantite} article(s) • seuil d'alerte : 3"))
+                                }
+                                ventes.filter { it.reste > 0 }.forEach {
+                                    add(Triple("Paiement en attente", "Facture #${it.id}", "${it.client} • Reste à payer : ${argent(it.reste, devise)}"))
+                                }
+                            }
+                            LaunchedEffect(alertes.map { it.first + it.second + it.third }) {
+                                alertes.forEach { alerte ->
+                                    val cle = "alerte_${alerte.first.hashCode()}_${alerte.second.hashCode()}"
+                                    MelmaNotifications.notifierUneFois(context, cle, alerte.first, alerte.second + " — " + alerte.third)
+                                }
+                            }
+                            Column(Modifier.fillMaxSize()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Notifications", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                    Text("${alertes.size} alerte(s)", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                }
+                                Text("Alertes de stock et de paiements à traiter.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.height(14.dp))
+                                if (alertes.isEmpty()) {
+                                    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
+                                        Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text("✓", color = Color(0xFF16803C), style = MaterialTheme.typography.headlineLarge)
+                                            Text("Aucune alerte pour le moment", fontWeight = FontWeight.SemiBold)
+                                            Text("MelmaTech vous signalera les stocks faibles et les factures impayées.", color = Color.Gray)
+                                        }
+                                    }
+                                } else {
+                                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        items(alertes) { alerte ->
+                                            Card(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(16.dp),
+                                                colors = CardDefaults.cardColors(containerColor = Color.White)
+                                            ) {
+                                                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(if (alerte.first == "Paiement en attente") "💳" else "⚠️", style = MaterialTheme.typography.headlineSmall)
+                                                    Spacer(Modifier.width(12.dp))
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text(alerte.first, color = if (alerte.first == "Rupture de stock") Color(0xFFB3261E) else Color(0xFF6C3CE9), fontWeight = FontWeight.Bold)
+                                                        Text(alerte.second, fontWeight = FontWeight.SemiBold)
+                                                        Text(alerte.third, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         "Accueil" -> {
     LazyColumn(
@@ -1959,123 +2187,15 @@ val enregistrerFactureLauncher =
         contentPadding = PaddingValues(bottom = 20.dp)
     ) {
 
-        // EN-TÊTE
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Color(0xFF6C3CE9),
-                        RoundedCornerShape(20.dp)
-                    )
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    "MelmaTech",
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium
-                )
-
-                Text(
-                    "Gestion des ventes",
-                    color = Color.White,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
-                )
-
-                Text(
-                    "Enregistrez vos ventes et suivez vos paiements.",
-                    color = Color.White.copy(alpha = 0.85f)
-                )
-            }
-        }
-
-        // STATISTIQUES
-        item {
-            Text(
-                "Vue d'ensemble",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-
-                Card(
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp)
-                    ) {
-                        Text(
-                            "Chiffre d'affaires",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-
-                        Text(
-                            argent(chiffreAffairesVentes, devise),
-                            color = Color(0xFF6C3CE9),
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                }
-
-                Card(
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp)
-                    ) {
-                        Text(
-                            "Ventes",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-
-                        Text(
-                            nombreVentes.toString(),
-                            color = Color(0xFF6C3CE9),
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                }
-
-                Card(
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp)
-                    ) {
-                        Text(
-                            "Articles vendus",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-
-                        Text(
-                            articlesVendus.toString(),
-                            color = Color(0xFF6C3CE9),
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                }
-            }
-        }
-
+        // Écran de caisse : on retire le grand bandeau et les statistiques
+        // pour garder la saisie de vente immédiatement accessible.
         // NAVIGATION ENTRE LES DEUX ONGLETS
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Color(0xFFF0EBFA),
-                        RoundedCornerShape(12.dp)
-                    )
-                    .padding(4.dp),
+                    .background(Color.White, RoundedCornerShape(16.dp))
+                    .padding(5.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
 
@@ -2119,11 +2239,10 @@ val enregistrerFactureLauncher =
 
             item {
                 Text(
-                    "Informations du client",
+                    "Nouvelle vente",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
-
                 OutlinedTextField(
                     value = client,
                     onValueChange = {
@@ -2136,16 +2255,16 @@ val enregistrerFactureLauncher =
                         Text("Entrez le nom du client")
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp)
                 )
             }
 
             item {
-                Text(
-                    "Ajouter des produits",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Produits", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("${produits.size} disponibles", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2158,13 +2277,13 @@ val enregistrerFactureLauncher =
                             recherche = it
                             produitChoisi = null
                         },
-                        label = { Text("Nom ou code-barres") },
-                        placeholder = { Text("Nom ou référence...") },
+                        placeholder = { Text("Rechercher un produit ou scanner son code") },
                         leadingIcon = {
                             Icon(Icons.Filled.Search, contentDescription = "Rechercher")
                         },
                         modifier = Modifier.weight(1f),
-                        singleLine = true
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp)
                     )
                     IconButton(onClick = {
                         cibleScanner = "vente"
@@ -2263,23 +2382,21 @@ val enregistrerFactureLauncher =
                                 "Stock disponible : ${produit.quantite}"
                             )
 
-                            OutlinedTextField(
-                                value = quantiteSaisie,
-                                onValueChange = {
-                                    quantiteSaisie = it
-                                },
-                                label = {
-                                    Text("Quantité")
-                                },
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Number
-                                ),
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
-                            )
-
-                            Button(
-                                onClick = {
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = quantiteSaisie,
+                                    onValueChange = { quantiteSaisie = it },
+                                    label = { Text("Qté") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(0.32f),
+                                    singleLine = true
+                                )
+                                Button(
+                                    onClick = {
 
                                     val quantite =
                                         quantiteSaisie.toIntOrNull()
@@ -2336,16 +2453,12 @@ val enregistrerFactureLauncher =
                                             "Quantité invalide ou stock insuffisant."
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    Icons.Filled.Add,
-                                    contentDescription = null
-                                )
-
-                                Spacer(Modifier.width(6.dp))
-
-                                Text("Ajouter au panier")
+                                    modifier = Modifier.weight(0.68f)
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Ajouter")
+                                }
                             }
                         }
                     }
@@ -2355,7 +2468,7 @@ val enregistrerFactureLauncher =
             // PANIER
             item {
                 Text(
-                    "Mon panier (${panier.size} lignes)",
+                    "Panier • ${panier.sumOf { it.quantite }} article(s)",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -2400,21 +2513,9 @@ val enregistrerFactureLauncher =
                             verticalAlignment = Alignment.CenterVertically
                         ) {
 
-                            Column(
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    ligne.nom,
-                                    fontWeight = FontWeight.Bold
-                                )
-
-                                Text("Quantité : ${ligne.quantite}")
-
-                                Text(
-                                    argent(ligne.total, devise),
-                                    color = Color(0xFF6C3CE9),
-                                    fontWeight = FontWeight.Bold
-                                )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(ligne.nom, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text("Qté ${ligne.quantite}  •  ${argent(ligne.total, devise)}", color = Color(0xFF6C3CE9), style = MaterialTheme.typography.bodyMedium)
                             }
 
                             IconButton(
@@ -2439,9 +2540,8 @@ val enregistrerFactureLauncher =
             item {
 
                 Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = Color(0xFFF1EBFC)
-                    )
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White)
                 ) {
                     Column(
                         modifier = Modifier
@@ -2452,14 +2552,21 @@ val enregistrerFactureLauncher =
 
                         Text(
                             "Récapitulatif",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF211A31)
                         )
 
                         Text(
-                            "Total à payer : ${argent(totalPanier, devise)}",
-                            style = MaterialTheme.typography.headlineSmall,
+                            "TOTAL À ENCAISSER",
+                            style = MaterialTheme.typography.labelLarge,
                             color = Color(0xFF6C3CE9),
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            argent(totalPanier, devise),
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = Color(0xFF211A31),
                             fontWeight = FontWeight.Bold
                         )
 
@@ -2478,13 +2585,25 @@ val enregistrerFactureLauncher =
                                 keyboardType = KeyboardType.Decimal
                             ),
                             modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color(0xFF211A31),
+                                unfocusedTextColor = Color(0xFF211A31),
+                                focusedContainerColor = Color.White,
+                                unfocusedContainerColor = Color.White,
+                                focusedBorderColor = Color(0xFF6C3CE9),
+                                unfocusedBorderColor = Color(0xFFB8B2C2),
+                                focusedLabelColor = Color(0xFF6C3CE9),
+                                unfocusedLabelColor = Color(0xFF77717F),
+                                cursorColor = Color(0xFF6C3CE9)
+                            )
                         )
 
                         Text(
                             "Le montant restant sera automatiquement enregistré comme dette du client.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.Gray
+                            color = Color(0xFF6B6572)
                         )
 
                         Button(
@@ -2521,8 +2640,11 @@ val enregistrerFactureLauncher =
 
                                         messageVente = "Stock insuffisant."
 
+                                    } else if (venteEnCours) {
+                                        messageVente = "Enregistrement déjà en cours. Patientez."
                                     } else {
-
+                                        venteEnCours = true
+                                        try {
                                         val id = System.currentTimeMillis()
 
                                         val nouvelleVente = Vente(
@@ -2571,14 +2693,24 @@ val enregistrerFactureLauncher =
                                         produitChoisi = null
                                         quantiteSaisie = "1"
                                         paiement = ""
+                                        prefs.edit()
+                                            .remove("brouillon_vente_panier")
+                                            .remove("brouillon_vente_client")
+                                            .remove("brouillon_vente_paiement")
+                                            .apply()
+                                        } catch (e: Exception) {
+                                            messageVente = "La vente n'a pas pu être finalisée : ${e.message ?: "erreur inattendue"}. Vérifiez l'historique avant de réessayer."
+                                        } finally {
+                                            venteEnCours = false
+                                        }
 
                                     }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
-                            enabled = panier.isNotEmpty()
+                            enabled = panier.isNotEmpty() && !venteEnCours
                         ) {
-                            Text("Valider la vente")
+                            Text(if (venteEnCours) "Enregistrement…" else "Confirmer la vente")
                         }
 
                         if (messageVente.isNotBlank()) {
@@ -2718,15 +2850,54 @@ val enregistrerFactureLauncher =
                 ) { vente ->
 
                     Card(
-                        modifier = Modifier.fillMaxWidth()
+                        onClick = { venteSelectionneeId = if (venteSelectionneeId == vente.id) null else vente.id },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
-
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "FACTURE #${vente.id}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF6C3CE9)
+                                    )
+                                    Text(" ${vente.client} • ${formaterDate(vente.date)}", style = MaterialTheme.typography.bodySmall, color = Color(0xFF77717F))
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(argent(vente.total, devise), fontWeight = FontWeight.Bold, color = Color(0xFF211A31))
+                                    Text(if (vente.reste > 0) "À régler" else "Payée", color = if (vente.reste > 0) Color(0xFFD97706) else Color(0xFF16803C), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            if (venteSelectionneeId == vente.id) {
+                            HorizontalDivider(color = Color(0xFFECE9F0))
+                            Text("DÉTAILS DE LA VENTE", style = MaterialTheme.typography.labelLarge, color = Color(0xFF6C3CE9), fontWeight = FontWeight.Bold)
+                            vente.lignes.forEach { ligne ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${ligne.nom} × ${ligne.quantite}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                    Text(argent(ligne.total, devise), color = Color(0xFF6B6572), style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                            HorizontalDivider(color = Color(0xFFECE9F0))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Payé", color = Color(0xFF77717F), style = MaterialTheme.typography.labelMedium)
+                                    Text(argent(vente.paye, devise), color = Color(0xFF16803C), fontWeight = FontWeight.SemiBold)
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Reste", color = Color(0xFF77717F), style = MaterialTheme.typography.labelMedium)
+                                    Text(argent(vente.reste, devise), color = if (vente.reste > 0) Color(0xFFD97706) else Color(0xFF16803C), fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            /*
                             Text(
                                 "Facture n° ${vente.id}",
                                 style = MaterialTheme.typography.titleMedium,
@@ -2947,10 +3118,157 @@ val enregistrerFactureLauncher =
                             }
 
                             if (messageVente.isNotBlank()) {
-                                Text(
-                                    messageVente,
-                                    color = Color(0xFF16803C)
-                                )
+                                Text(messageVente, color = Color(0xFF16803C))
+                            }
+                            */
+                            // PAIEMENT SUPPLÉMENTAIRE
+                            if (vente.reste > 0) {
+
+                                if (paiementId == vente.id) {
+
+                                    OutlinedTextField(
+                                        value = paiementSupplementaire,
+                                        onValueChange = {
+                                            paiementSupplementaire = it
+                                        },
+                                        label = {
+                                            Text("Paiement supplémentaire")
+                                        },
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Decimal
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedTextColor = Color(0xFF211A31),
+                                            unfocusedTextColor = Color(0xFF211A31),
+                                            focusedContainerColor = Color.White,
+                                            unfocusedContainerColor = Color.White
+                                        )
+                                    )
+
+                                    Button(
+                                        onClick = {
+
+                                            val montant =
+                                                paiementSupplementaire
+                                                    .replace(",", ".")
+                                                    .toDoubleOrNull()
+
+                                            if (
+                                                montant != null &&
+                                                montant > 0 &&
+                                                montant <= vente.reste
+                                            ) {
+
+                                                val index = ventes.indexOfFirst {
+                                                    it.id == vente.id
+                                                }
+
+                                                if (index >= 0) {
+
+                                                    val venteMiseAJour = vente.copy(
+                                                        paye = vente.paye + montant
+                                                    )
+                                                    ventes[index] = venteMiseAJour
+                                                    sauvegarderVentes()
+
+                                                    val token = AuthService.obtenirAccessToken(context)
+                                                    val utilisateurId = AuthService.obtenirUtilisateurId(context)
+
+                                                    if (
+                                                        !vente.supabaseId.isNullOrBlank() &&
+                                                        !token.isNullOrBlank() &&
+                                                        !utilisateurId.isNullOrBlank()
+                                                    ) {
+                                                        AuthService.obtenirEntrepriseId(context) { okEntreprise, messageEntrepriseSupabase, entrepriseId ->
+                                                            if (okEntreprise && !entrepriseId.isNullOrBlank()) {
+                                                                SupabaseService.ajouterPaiement(
+                                                                    token,
+                                                                    entrepriseId,
+                                                                    vente.supabaseId!!,
+                                                                    utilisateurId,
+                                                                    montant,
+                                                                    "Non précisé"
+                                                                ) { okPaiement, messagePaiement ->
+                                                                    messageVente = if (okPaiement) {
+                                                                        "Paiement enregistré et synchronisé."
+                                                                    } else {
+                                                                        "Paiement conservé localement, mais non synchronisé : $messagePaiement"
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                messageVente = "Paiement conservé localement. $messageEntrepriseSupabase"
+                                                            }
+                                                        }
+                                                    } else {
+                                                        messageVente =
+                                                            "Paiement enregistré localement. Cette vente n'est pas encore synchronisée avec Supabase."
+                                                    }
+                                                }
+
+                                                paiementId = null
+                                                paiementSupplementaire = ""
+
+                                            } else {
+
+                                                messageVente =
+                                                    "Montant invalide."
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Confirmer le paiement")
+                                    }
+
+                                    TextButton(
+                                        onClick = {
+                                            paiementId = null
+                                            paiementSupplementaire = ""
+                                        }
+                                    ) {
+                                        Text("Annuler")
+                                    }
+
+                                } else {
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            paiementId = vente.id
+                                            paiementSupplementaire = ""
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Enregistrer un paiement")
+                                    }
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val fichier = genererFacturePdf(context, vente, devise, nomEntreprise, adresseEntreprise, telephoneEntreprise, emailEntreprise, rccmEntreprise, idNatEntreprise, impotEntreprise, logoEntreprise)
+                                        fichierFactureEnAttente = fichier
+                                        enregistrerFactureLauncher.launch("Facture-${vente.id}.pdf")
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("PDF", maxLines = 1) }
+                                OutlinedButton(
+                                    onClick = {
+                                        val fichier = genererFacturePdf(context, vente, devise, nomEntreprise, adresseEntreprise, telephoneEntreprise, emailEntreprise, rccmEntreprise, idNatEntreprise, impotEntreprise, logoEntreprise)
+                                        imprimerFacture(context, fichier)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Imprimer", maxLines = 1) }
+                            }
+                            if (vente.reste > 0 && paiementId != vente.id) {
+                                OutlinedButton(
+                                    onClick = { paiementId = vente.id; paiementSupplementaire = "" },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Enregistrer un paiement") }
+                            }
+                            } else {
+                                Text("Voir les détails de la vente  ›", color = Color(0xFF6C3CE9), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -4048,6 +4366,26 @@ val enregistrerFactureLauncher =
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color(0xFFAAA3B5)
                 )
+            }
+        }
+
+        item {
+            Card(
+                onClick = { page = "Notifications" },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF101014)),
+                border = BorderStroke(1.dp, Color(0xFF29252F))
+            ) {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("🔔", modifier = Modifier.background(Color(0xFF2A1B42), RoundedCornerShape(12.dp)).padding(10.dp), style = MaterialTheme.typography.headlineMedium)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Notifications et alertes", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Stocks faibles, ruptures et paiements en attente.", color = Color(0xFFAAA3B5), style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text("›", color = Color(0xFFB99AFF), style = MaterialTheme.typography.headlineMedium)
+                }
             }
         }
 
@@ -6206,39 +6544,36 @@ fun DashboardCard(titre: String, montant: String) {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = couleur
-        ),
-        elevation = CardDefaults.cardElevation(
-            defaultElevation = 4.dp
-        )
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.dp, Color(0xFFEAE6F0)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp, pressedElevation = 5.dp)
     ) {
         Column(
-            modifier = Modifier.padding(18.dp)
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = icone,
-                contentDescription = titre,
-                tint = Color.White,
-                modifier = Modifier.size(30.dp)
-            )
-
-            Spacer(Modifier.height(12.dp))
+            Box(
+                modifier = Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).background(couleur.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(imageVector = icone, contentDescription = titre, tint = couleur, modifier = Modifier.size(23.dp))
+            }
 
             Text(
                 text = titre,
-                style = MaterialTheme.typography.titleMedium,
-                color = Color.White
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Medium
             )
 
             Spacer(Modifier.height(6.dp))
 
             Text(
                 text = montant,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
     }
