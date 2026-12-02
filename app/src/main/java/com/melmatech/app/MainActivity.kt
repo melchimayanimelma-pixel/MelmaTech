@@ -663,34 +663,6 @@ val enregistrerFactureLauncher =
                             .groupBy { it.produitId }
                             .map { (produitId, lignes) -> produitId to lignes.sumOf { it.quantite } }
 
-                        fun synchroniserStockSuivant(index: Int) {
-                            if (index >= lignesRegroupees.size) {
-                                enregistrerPaiementApresStock()
-                                return
-                            }
-                            val (produitId, quantiteVendue) = lignesRegroupees[index]
-                            val produitLocal = produits.firstOrNull { it.id == produitId }
-                            val produitUuid = produitLocal?.supabaseId
-                            if (produitLocal == null || produitUuid.isNullOrBlank()) {
-                                messageVente = "Vente enregistrée, mais stock non synchronisé : identifiant Supabase du produit introuvable."
-                                return
-                            }
-                            val nouveauStock = produitLocal.quantite
-                            val ancienStockAttendu = nouveauStock + quantiteVendue
-                            SupabaseService.mettreAJourStockProduit(
-                                token,
-                                produitUuid,
-                                ancienStockAttendu,
-                                nouveauStock
-                            ) { okStock, messageStock ->
-                                if (okStock) {
-                                    synchroniserStockSuivant(index + 1)
-                                } else {
-                                    messageVente = "Vente et articles synchronisés, mais stock non mis à jour : $messageStock"
-                                }
-                            }
-                        }
-
                         fun enregistrerPaiementApresStock() {
                             fun terminerSynchronisation() {
                                 val indexVente = ventes.indexOfFirst { it.id == venteLocale.id }
@@ -725,6 +697,35 @@ val enregistrerFactureLauncher =
                             terminerSynchronisation()
                         }
                         }
+
+                        fun synchroniserStockSuivant(index: Int) {
+                            if (index >= lignesRegroupees.size) {
+                                enregistrerPaiementApresStock()
+                                return
+                            }
+                            val (produitId, quantiteVendue) = lignesRegroupees[index]
+                            val produitLocal = produits.firstOrNull { it.id == produitId }
+                            val produitUuid = produitLocal?.supabaseId
+                            if (produitLocal == null || produitUuid.isNullOrBlank()) {
+                                messageVente = "Vente enregistrée, mais stock non synchronisé : identifiant Supabase du produit introuvable."
+                                return
+                            }
+                            val nouveauStock = produitLocal.quantite
+                            val ancienStockAttendu = nouveauStock + quantiteVendue
+                            SupabaseService.mettreAJourStockProduit(
+                                token,
+                                produitUuid,
+                                ancienStockAttendu,
+                                nouveauStock
+                            ) { okStock, messageStock ->
+                                if (okStock) {
+                                    synchroniserStockSuivant(index + 1)
+                                } else {
+                                    messageVente = "Vente et articles synchronisés, mais stock non mis à jour : $messageStock"
+                                }
+                            }
+                        }
+
                         synchroniserStockSuivant(0)
                     }
                 }
