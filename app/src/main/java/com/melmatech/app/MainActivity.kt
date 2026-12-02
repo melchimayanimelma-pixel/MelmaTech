@@ -197,6 +197,24 @@ fun MelmaTechApp(context: Context) {
         context.getSharedPreferences("melmatech", Context.MODE_PRIVATE)
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { autorise ->
+        prefs.edit().putBoolean("notifications_autorisees", autorise).apply()
+    }
+    LaunchedEffect(Unit) {
+        MelmaNotifications.initialiser(context)
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.POST_NOTIFICATIONS
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("permission_notifications_demandee", false)
+        ) {
+            prefs.edit().putBoolean("permission_notifications_demandee", true).apply()
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     var utilisateurConnecte by remember {
         mutableStateOf(AuthService.estConnecte(context))
     }
@@ -1140,6 +1158,63 @@ val enregistrerFactureLauncher =
                     }
 
                     when (page) {
+
+                        "Notifications" -> {
+                            val alertes = buildList {
+                                produits.filter { it.quantite <= 0 }.forEach {
+                                    add(Triple("Rupture de stock", it.nom, "Aucun article disponible • Stock : 0"))
+                                }
+                                produits.filter { it.quantite in 1..3 }.forEach {
+                                    add(Triple("Stock faible", it.nom, "Il reste ${it.quantite} article(s) • seuil d'alerte : 3"))
+                                }
+                                ventes.filter { it.reste > 0 }.forEach {
+                                    add(Triple("Paiement en attente", "Facture #${it.id}", "${it.client} • Reste à payer : ${argent(it.reste, devise)}"))
+                                }
+                            }
+                            LaunchedEffect(alertes.map { it.first + it.second + it.third }) {
+                                alertes.forEach { alerte ->
+                                    val cle = "alerte_${alerte.first.hashCode()}_${alerte.second.hashCode()}"
+                                    MelmaNotifications.notifierUneFois(context, cle, alerte.first, alerte.second + " — " + alerte.third)
+                                }
+                            }
+                            Column(Modifier.fillMaxSize()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Notifications", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                    Text("${alertes.size} alerte(s)", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                }
+                                Text("Alertes de stock et de paiements à traiter.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.height(14.dp))
+                                if (alertes.isEmpty()) {
+                                    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
+                                        Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text("✓", color = Color(0xFF16803C), style = MaterialTheme.typography.headlineLarge)
+                                            Text("Aucune alerte pour le moment", fontWeight = FontWeight.SemiBold)
+                                            Text("MelmaTech vous signalera les stocks faibles et les factures impayées.", color = Color.Gray)
+                                        }
+                                    }
+                                } else {
+                                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        items(alertes) { alerte ->
+                                            Card(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(16.dp),
+                                                colors = CardDefaults.cardColors(containerColor = Color.White)
+                                            ) {
+                                                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(if (alerte.first == "Paiement en attente") "💳" else "⚠️", style = MaterialTheme.typography.headlineSmall)
+                                                    Spacer(Modifier.width(12.dp))
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text(alerte.first, color = if (alerte.first == "Rupture de stock") Color(0xFFB3261E) else Color(0xFF6C3CE9), fontWeight = FontWeight.Bold)
+                                                        Text(alerte.second, fontWeight = FontWeight.SemiBold)
+                                                        Text(alerte.third, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         "Accueil" -> {
     LazyColumn(
@@ -4253,6 +4328,26 @@ val enregistrerFactureLauncher =
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color(0xFFAAA3B5)
                 )
+            }
+        }
+
+        item {
+            Card(
+                onClick = { page = "Notifications" },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF101014)),
+                border = BorderStroke(1.dp, Color(0xFF29252F))
+            ) {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("🔔", modifier = Modifier.background(Color(0xFF2A1B42), RoundedCornerShape(12.dp)).padding(10.dp), style = MaterialTheme.typography.headlineMedium)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Notifications et alertes", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Stocks faibles, ruptures et paiements en attente.", color = Color(0xFFAAA3B5), style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text("›", color = Color(0xFFB99AFF), style = MaterialTheme.typography.headlineMedium)
+                }
             }
         }
 
