@@ -657,8 +657,43 @@ val enregistrerFactureLauncher =
                             return@ajouterDetailsVente
                         }
 
-                        fun terminerSynchronisation() {
-                            val indexVente = ventes.indexOfFirst { it.id == venteLocale.id }
+                        // Synchronise aussi le stock distant, une seule fois par variation attendue.
+                        // Le filtre sur l'ancien stock évite de soustraire deux fois si la requête est rejouée.
+                        val lignesRegroupees = venteLocale.lignes
+                            .groupBy { it.produitId }
+                            .map { (produitId, lignes) -> produitId to lignes.sumOf { it.quantite } }
+
+                        fun synchroniserStockSuivant(index: Int) {
+                            if (index >= lignesRegroupees.size) {
+                                enregistrerPaiementApresStock()
+                                return
+                            }
+                            val (produitId, quantiteVendue) = lignesRegroupees[index]
+                            val produitLocal = produits.firstOrNull { it.id == produitId }
+                            val produitUuid = produitLocal?.supabaseId
+                            if (produitLocal == null || produitUuid.isNullOrBlank()) {
+                                messageVente = "Vente enregistrée, mais stock non synchronisé : identifiant Supabase du produit introuvable."
+                                return
+                            }
+                            val nouveauStock = produitLocal.quantite
+                            val ancienStockAttendu = nouveauStock + quantiteVendue
+                            SupabaseService.mettreAJourStockProduit(
+                                token,
+                                produitUuid,
+                                ancienStockAttendu,
+                                nouveauStock
+                            ) { okStock, messageStock ->
+                                if (okStock) {
+                                    synchroniserStockSuivant(index + 1)
+                                } else {
+                                    messageVente = "Vente et articles synchronisés, mais stock non mis à jour : $messageStock"
+                                }
+                            }
+                        }
+
+                        fun enregistrerPaiementApresStock() {
+                            fun terminerSynchronisation() {
+                                val indexVente = ventes.indexOfFirst { it.id == venteLocale.id }
                             if (indexVente >= 0) {
                                 ventes[indexVente] = ventes[indexVente].copy(supabaseId = venteUuid)
                                 sauvegarderVentes()
@@ -689,6 +724,8 @@ val enregistrerFactureLauncher =
                         } else {
                             terminerSynchronisation()
                         }
+                        }
+                        synchroniserStockSuivant(0)
                     }
                 }
             }
