@@ -171,6 +171,50 @@ object SupabaseService {
     }
 
 }
+    fun mettreAJourStockProduit(
+        accessToken: String,
+        produitUuid: String,
+        ancienStock: Int,
+        nouveauStock: Int,
+        callback: (Boolean, String) -> Unit
+    ) {
+        val idEncode = java.net.URLEncoder.encode(produitUuid, "UTF-8")
+        val url = "${SupabaseConfig.url}/rest/v1/produits?id=eq.$idEncode&quantite_stock=eq.$ancienStock"
+        val data = JSONObject().put("quantite_stock", nouveauStock)
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("apikey", SupabaseConfig.key)
+            .addHeader("Authorization", "Bearer $accessToken")
+            .addHeader("Content-Type", "application/json")
+            .addHeader("Prefer", "return=representation")
+            .patch(data.toString().toRequestBody(jsonType))
+            .build()
+        client.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                Handler(Looper.getMainLooper()).post {
+                    callback(false, "Erreur réseau stock : ${e.message ?: "connexion impossible"}")
+                }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val body = it.body?.string().orEmpty()
+                    Handler(Looper.getMainLooper()).post {
+                        if (!it.isSuccessful) {
+                            callback(false, "Erreur Supabase stock (${it.code}) : $body")
+                        } else {
+                            val lignes = runCatching { JSONArray(body) }.getOrNull()
+                            if (lignes == null || lignes.length() == 0) {
+                                callback(false, "Le stock a changé sur le serveur. Actualisez les produits avant de réessayer.")
+                            } else {
+                                callback(true, "Stock mis à jour.")
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    }
+
     fun chargerProduits(
         accessToken: String,
         entrepriseId: String,
